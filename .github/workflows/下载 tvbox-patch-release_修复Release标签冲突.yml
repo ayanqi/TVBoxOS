@@ -27,7 +27,20 @@ jobs:
       # ============================================================
       # 2. 查找并检查 CarLife 签名
       # ============================================================
+echo "Keystore size:"
+wc -c < "$KEYSTORE_FILE"
 
+echo "Keystore SHA256:"
+sha256sum "$KEYSTORE_FILE"
+
+echo "Keystore type:"
+file "$KEYSTORE_FILE"
+
+echo "Try JKS:"
+keytool -list \
+  -storetype JKS \
+  -keystore "$KEYSTORE_FILE" \
+  -storepass "$KEYSTORE_PASSWORD"
       - name: Locate and verify CarLife keystore
         shell: bash
         run: |
