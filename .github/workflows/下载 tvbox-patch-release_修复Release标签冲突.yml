@@ -11,52 +11,139 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 60
 
+    env:
+      KEYSTORE_PASSWORD: m5ZRYQe4yrpm6jdx
+      KEY_ALIAS: carlife.keystore
+      KEY_PASSWORD: m5ZRYQe4yrpm6jdx
+
     steps:
+      # ============================================================
+      # 1. 检出自己的补丁仓库
+      # ============================================================
+
       - name: Checkout patch repository
         uses: actions/checkout@v4
 
-      - name: Verify CarLife keystore
+      # ============================================================
+      # 2. 查找并检查 CarLife 签名
+      # ============================================================
+
+      - name: Locate and verify CarLife keystore
         shell: bash
         run: |
           set -euo pipefail
 
-          # 中文备注：固定使用仓库根目录的 CarLife 签名。
-          test -f carlife.keystore || {
-            echo "ERROR: carlife.keystore not found in repository root"
+          echo "========================================"
+          echo "Checking CarLife keystore"
+          echo "========================================"
+
+          # 中文备注：优先使用仓库根目录的签名文件。
+          if [[ -f carlife.keystore ]]; then
+            KEYSTORE_FILE="$GITHUB_WORKSPACE/carlife.keystore"
+
+          elif [[ -f keystore/carlife.keystore ]]; then
+            KEYSTORE_FILE="$GITHUB_WORKSPACE/keystore/carlife.keystore"
+
+          else
+            echo "ERROR: carlife.keystore not found"
+            echo "Repository files:"
+            find . -maxdepth 3 -type f -name '*keystore*'
             exit 1
-          }
+          fi
 
-          # 中文备注：确认密钥库存在指定的私钥条目。
-          keytool -list -v \
-            -keystore carlife.keystore \
-            -storepass m5ZRYQe4yrpm6jdx \
-            -alias carlife.keystore \
-            | grep -q "PrivateKeyEntry"
+          echo "Keystore found:"
+          echo "$KEYSTORE_FILE"
 
-          echo "CarLife private key entry found."
+          # 中文备注：保存路径供后续步骤使用。
+          echo "KEYSTORE_FILE=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+
+          # 中文备注：先列出 Alias 和条目类型。
+          # 不打印证书完整内容，避免日志过长。
+          echo "Inspecting keystore entries..."
+
+          if ! keytool -list \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KEYSTORE_PASSWORD"; then
+
+            echo "ERROR: Cannot open CarLife keystore."
+            echo "Possible causes:"
+            echo "1. Incorrect keystore password"
+            echo "2. Wrong CarLife keystore file"
+            echo "3. Corrupted keystore"
+            exit 1
+          fi
+
+          # 中文备注：检查指定 Alias。
+          echo "Checking alias: $KEY_ALIAS"
+
+          if ! keytool -list \
+            -keystore "$KEYSTORE_FILE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -alias "$KEY_ALIAS"; then
+
+            echo "ERROR: Specified alias does not exist."
+            echo "Check the aliases listed above."
+            exit 1
+          fi
+
+          # 中文备注：检查是否包含私钥条目。
+          KEY_INFO="$(
+            keytool -list -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$KEYSTORE_PASSWORD" \
+              -alias "$KEY_ALIAS"
+          )"
+
+          if ! printf '%s\n' "$KEY_INFO" \
+            | grep -q 'PrivateKeyEntry'; then
+
+            echo "ERROR: Alias is not a PrivateKeyEntry."
+            echo "This keystore cannot sign APKs with this alias."
+            exit 1
+          fi
+
+          echo "SUCCESS: PrivateKeyEntry found."
+          echo "CarLife keystore verification passed."
+
+      # ============================================================
+      # 3. 拉取上游 TVBoxOS
+      # ============================================================
 
       - name: Checkout upstream TVBoxOS
         shell: bash
         run: |
-          git clone --depth 1 --branch main https://github.com/q215613905/TVBoxOS.git upstream
+          set -euo pipefail
+
+          git clone \
+            --depth 1 \
+            --branch main \
+            https://github.com/q215613905/TVBoxOS.git \
+            upstream
+
           git -C upstream rev-parse HEAD > upstream-commit.txt
+
+      # ============================================================
+      # 4. 应用首页左右切源补丁
+      # ============================================================
 
       - name: Verify and apply patch
         shell: bash
         run: |
           set -euo pipefail
+
           cd upstream
 
-          # 中文备注：只应用首页左右切源 Java 补丁。
+          # 中文备注：先检查补丁能否应用。
           git apply --check \
             --include='app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java' \
             ../patches/TVBoxOS_首页左右切源.patch
 
+          # 中文备注：应用 Java 补丁。
           git apply \
             --include='app/src/main/java/com/github/tvbox/osc/ui/activity/HomeActivity.java' \
             ../patches/TVBoxOS_首页左右切源.patch
 
-          # 中文备注：保持顶部资源站名称可以获得焦点。
+          # 中文备注：修改顶部资源站名称的焦点属性。
           python3 - <<'PYXML'
           from pathlib import Path
           import re
@@ -83,10 +170,16 @@ jobs:
           )
 
           if 'android:focusable="true"' not in t:
-              t = t.replace('/>', 'android:focusable="true" />')
+              t = t.replace(
+                  '/>',
+                  'android:focusable="true" />'
+              )
 
           if 'android:clickable=' not in t:
-              t = t.replace('/>', 'android:clickable="true" />')
+              t = t.replace(
+                  '/>',
+                  'android:clickable="true" />'
+              )
 
           s = s[:m[0].start()] + t + s[m[0].end():]
 
@@ -98,16 +191,25 @@ jobs:
 
           git diff --check
 
+      # ============================================================
+      # 5. 保留已经成功的焦点修复
+      # ============================================================
+
       - name: Fix homepage focus
         shell: bash
         run: |
           set -euo pipefail
+
           cd upstream
 
-          # 中文备注：保留已经测试成功的焦点修复脚本。
+          # 中文备注：执行之前已经成功的焦点修复脚本。
           python3 ../patches/fix_home_focus.py
 
           git diff --check
+
+      # ============================================================
+      # 6. 安装 Android SDK
+      # ============================================================
 
       - name: Set up JDK 17 for Android SDK tools
         uses: actions/setup-java@v4
@@ -120,6 +222,10 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-33 build-tools;33.0.2'
 
+      # ============================================================
+      # 7. 使用 JDK 11 编译 TVBoxOS
+      # ============================================================
+
       - name: Set up JDK 11 for Gradle
         uses: actions/setup-java@v4
         with:
@@ -130,6 +236,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           cd upstream
 
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
@@ -140,40 +247,46 @@ jobs:
             --no-daemon \
             --stacktrace
 
+      # ============================================================
+      # 8. 固定 CarLife 签名
+      # ============================================================
+
       - name: Sign APK with fixed CarLife keystore
         shell: bash
-        env:
-          KEYSTORE_PASSWORD: m5ZRYQe4yrpm6jdx
-          KEY_ALIAS: carlife.keystore
-          KEY_PASSWORD: m5ZRYQe4yrpm6jdx
-
         run: |
           set -euo pipefail
 
           mkdir -p dist
 
-          # 中文备注：签名文件必须存在。
-          KEYSTORE_FILE="$GITHUB_WORKSPACE/carlife.keystore"
+          echo "========================================"
+          echo "Signing APK with CarLife keystore"
+          echo "========================================"
 
-          test -f "$KEYSTORE_FILE" || {
-            echo "ERROR: CarLife keystore missing"
+          # 中文备注：查找 Java32 Release APK。
+          APK_DIR="upstream/app/build/outputs/apk/java32/release"
+
+          if [[ ! -d "$APK_DIR" ]]; then
+            echo "ERROR: Java32 release directory not found."
             exit 1
-          }
+          fi
 
-          # 中文备注：寻找 Java32 Release APK。
           mapfile -d '' apks < <(
-            find upstream/app/build/outputs/apk/java32/release \
+            find "$APK_DIR" \
               -type f \
               -name '*.apk' \
               -print0
           )
 
           if [[ ${#apks[@]} -ne 1 ]]; then
-            echo "Expected exactly one Java32 APK, found ${#apks[@]}"
+            echo "ERROR: Expected one APK, found ${#apks[@]}"
             exit 1
           fi
 
-          # 中文备注：查找 Android SDK Build Tools。
+          APK="${apks[0]}"
+
+          echo "APK found: $APK"
+
+          # 中文备注：选择最新安装的 Android Build Tools。
           BUILD_TOOLS="$(
             find "$ANDROID_HOME/build-tools" \
               -mindepth 1 \
@@ -183,16 +296,16 @@ jobs:
               | tail -n 1
           )"
 
-          echo "Using build tools: $BUILD_TOOLS"
+          echo "Build tools: $BUILD_TOOLS"
 
-          # 中文备注：签名前先进行 ZIP 对齐。
+          # 中文备注：APK 必须先对齐，再签名。
           "$BUILD_TOOLS/zipalign" \
             -f -p 4 \
-            "${apks[0]}" \
+            "$APK" \
             dist/TVBoxOS-java32-aligned.apk
 
-          # 中文备注：使用固定 CarLife 私钥签名。
-          # 中文备注：Android 4.4 必须支持 v1 签名。
+          # 中文备注：固定使用 CarLife 签名。
+          # 中文备注：启用 Android 4.4 兼容的 v1 签名。
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$KEYSTORE_FILE" \
             --ks-key-alias "$KEY_ALIAS" \
@@ -204,22 +317,33 @@ jobs:
             --out dist/TVBoxOS-java32-Android4.4.apk \
             dist/TVBoxOS-java32-aligned.apk
 
-          # 中文备注：验证 APK 签名。
+          echo "APK signing completed."
+
+          # 中文备注：验证签名证书和签名方案。
           "$BUILD_TOOLS/apksigner" verify \
             --verbose \
             --print-certs \
             --min-sdk-version 19 \
             dist/TVBoxOS-java32-Android4.4.apk
 
-          # 中文备注：生成 SHA256 校验文件。
+          # 中文备注：额外验证 APK 是否正确对齐。
+          "$BUILD_TOOLS/zipalign" \
+            -c -v 4 \
+            dist/TVBoxOS-java32-Android4.4.apk
+
+          # 中文备注：生成校验文件。
           sha256sum \
             dist/TVBoxOS-java32-Android4.4.apk \
             > dist/SHA256SUMS.txt
 
-          # 中文备注：删除中间 APK。
+          # 中文备注：清理中间文件。
           rm -f dist/TVBoxOS-java32-aligned.apk
 
-          echo "CarLife signing completed successfully."
+          echo "SUCCESS: Fixed CarLife signing completed."
+
+      # ============================================================
+      # 9. 上传编译产物
+      # ============================================================
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -229,15 +353,18 @@ jobs:
             dist/TVBoxOS-java32-Android4.4.apk
             dist/SHA256SUMS.txt
 
+      # ============================================================
+      # 10. 自动发布 GitHub Release
+      # ============================================================
+
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-
         run: |
           set -euo pipefail
 
-          # 中文备注：每次运行生成唯一 Release Tag。
+          # 中文备注：使用唯一 Tag，避免 Release 名称冲突。
           tag="patched-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date -u +%Y%m%d%H%M%S)"
 
           commit="$(cat upstream-commit.txt)"
@@ -248,3 +375,5 @@ jobs:
             --title "TVBoxOS Android 4.4 CarLife Signed ($tag)" \
             --notes "Upstream: q215613905/TVBoxOS @ $commit. Homepage left/right source switch and focus fix. Java32, Android 4.4, fixed CarLife signing." \
             --target "$GITHUB_SHA"
+
+          echo "Release published: $tag"
