@@ -24,13 +24,14 @@ def fail(msg):
 
 
 def find_target():
-    """查找目标文件：依次尝试 命令行参数 / GITHUB_WORKSPACE / 当前目录 / 脚本上一级目录，并逐级向上查找。"""
+    """查找目标文件：依次尝试 命令行参数 / 当前目录 / GITHUB_WORKSPACE / 脚本上一级目录，并逐级向上查找。"""
     starts = []
     if len(sys.argv) > 1:
         starts.append(sys.argv[1])
+    # 中文备注：当前目录优先于 GITHUB_WORKSPACE，避免 Action 中误改补丁仓库自身的源码（应改 upstream）
+    starts.append(os.getcwd())
     if os.environ.get("GITHUB_WORKSPACE"):
         starts.append(os.environ["GITHUB_WORKSPACE"])
-    starts.append(os.getcwd())
     starts.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     for start in starts:
         d = os.path.abspath(start)
